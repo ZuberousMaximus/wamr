@@ -4,6 +4,7 @@ import {
   useMultiFileAuthState,
   jidDecode,
   fetchLatestBaileysVersion,
+  isJidStatusBroadcast,
 } from '@whiskeysockets/baileys';
 import type { proto } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
@@ -49,8 +50,35 @@ export class WhatsAppClientService {
   // interrupt by calling disconnect()/logout() (which calls cancelReconnect()).
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
-  private static readonly RECONNECT_DELAYS_MS = [5_000, 10_000, 20_000, 40_000, 60_000] as const;
-  private static readonly MAX_RECONNECT_ATTEMPTS = 5;
+  // Fast retries ride out network blips; the slower tail covers WhatsApp refusing
+  // logins for a while (seen as "Connection Failure" for hours on 2026-12-14). The
+  // cap keeps it to 12 login attempts spread over ~5 hours, so an outage can't turn
+  // into a reconnect storm that gets the number flagged.
+  private static readonly RECONNECT_DELAYS_MS = [
+    5_000,
+    10_000,
+    20_000,
+    40_000,
+    60_000,
+    5 * 60_000,
+    15 * 60_000,
+    30 * 60_000,
+    30 * 60_000,
+    60 * 60_000,
+    60 * 60_000,
+    60 * 60_000,
+  ] as const;
+  private static readonly MAX_RECONNECT_ATTEMPTS = WhatsAppClientService.RECONNECT_DELAYS_MS.length;
+
+  // True when the session on disk belongs to a paired device (creds.me is set). A
+  // failed login with paired creds is a transient refusal, not a rejected QR pairing,
+  // so it must go through the capped retry path rather than dead-ending.
+  private hasPairedCreds = false;
+
+  // Whether the WhatsApp stream is open right now. Unlike isReady() (sock.user stays
+  // set after a close until the socket is replaced), this flips on every open/close,
+  // so /health can report a dropped connection.
+  private connectionOpen = false;
 
   // Cached WA Web version. fetchLatestBaileysVersion() scrapes raw.githubusercontent.com
   // on every call — without a cache, every auto-reconnect attempt blocks on GitHub.
@@ -180,6 +208,7 @@ export class WhatsAppClientService {
       // Initialize multi-file auth state
       const { state, saveCreds } = await useMultiFileAuthState(env.WHATSAPP_SESSION_PATH);
       this.saveCreds = saveCreds;
+      this.hasPairedCreds = !!state.creds.me?.id;
 
       // Read persisted connection settings
       const connectionSettings = await whatsappConnectionRepository.getFirst();
@@ -201,6 +230,10 @@ export class WhatsAppClientService {
         version: waVersion,
         syncFullHistory: false,
         markOnlineOnConnect,
+        // Status (Story) updates are never used. Letting Baileys try to decrypt them left
+        // some unacknowledged, and WhatsApp then dropped the stream every ~50 minutes
+        // with "Stream Errored (ack)". Ignored JIDs are acked and dropped on arrival.
+        shouldIgnoreJid: (jid: string) => isJidStatusBroadcast(jid),
         // Disable auto-retry to handle reconnection manually
         retryRequestDelayMs: 2000,
       });
@@ -212,6 +245,16 @@ export class WhatsAppClientService {
       // If client doesn't connect within this time, assume restoration failed
       this.initializationTimeout = setTimeout(async () => {
         if (this.isInitializing && !this.isReady()) {
+          if (this.hasPairedCreds) {
+            // A slow login (network down, WhatsApp not answering) is not proof the
+            // pairing is gone. Wiping here would force a new QR scan, so close the socket
+            // instead: the close handler routes it through the capped retry path.
+            logger.warn(
+              'WhatsApp initialization timeout with paired credentials - closing socket and retrying'
+            );
+            this.sock?.end(new Error('Initialization timeout'));
+            return;
+          }
           logger.error(
             'WhatsApp initialization timeout - session restoration appears to have failed'
           );
@@ -283,6 +326,7 @@ export class WhatsAppClientService {
       if (connection === 'open') {
         logger.info('WhatsApp client is ready (connection open)');
         this.isInitializing = false;
+        this.connectionOpen = true;
 
         // A successful open means any pending auto-reconnect succeeded.
         // Cancel the timer (if we got here from manual initialize() there was none) and
@@ -342,6 +386,7 @@ export class WhatsAppClientService {
 
       // Handle connection close (disconnected)
       if (connection === 'close') {
+        this.connectionOpen = false;
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
@@ -376,9 +421,10 @@ export class WhatsAppClientService {
           //  - loggedOut (401): never auto-reconnect; wipe session so a fresh QR is required.
           //  - 515 restart, or any other close after we had a real session: auto-reconnect
           //    with capped exponential backoff.
-          //  - close before any session was established (e.g. QR pairing rejected): no
-          //    auto-reconnect — user must click Connect again. (This matches the previous
-          //    behavior; we don't want to spam reconnects against a never-paired session.)
+          //  - close before the connection opened, but with paired creds on disk (e.g.
+          //    WhatsApp answering "Connection Failure" to a login): same capped retry.
+          //  - close before any session was established and no paired creds (e.g. QR
+          //    pairing rejected): no auto-reconnect — user must click Connect again.
           if (!shouldReconnect) {
             logger.info('Logout detected, not attempting automatic reconnection');
             this.cancelReconnect();
@@ -399,7 +445,7 @@ export class WhatsAppClientService {
                 'Failed to clear session files after logout - reconnecting will reuse the revoked credentials until they are removed'
               );
             }
-          } else if (hadEstablishedSession || isRestartRequired) {
+          } else if (hadEstablishedSession || isRestartRequired || this.hasPairedCreds) {
             void this.scheduleReconnect(statusCode, hadEstablishedSession, isRestartRequired);
           } else if (statusCode === 408 && !hadEstablishedSession) {
             // "QR refs attempts ended" — the user didn't scan the QR in time. This is
@@ -1075,6 +1121,13 @@ export class WhatsAppClientService {
    */
   getClient(): WASocket | null {
     return this.sock;
+  }
+
+  /**
+   * Whether the WhatsApp connection is open right now (false while reconnecting).
+   */
+  isConnectionOpen(): boolean {
+    return this.connectionOpen;
   }
 
   /**

@@ -149,7 +149,9 @@ describe('WhatsAppClientService auto-reconnect', () => {
   });
 
   it('caps at MAX_RECONNECT_ATTEMPTS and stops scheduling more', async () => {
-    for (let i = 0; i < 5; i++) {
+    // @ts-expect-error — private static
+    const max: number = WhatsAppClientService.MAX_RECONNECT_ATTEMPTS;
+    for (let i = 0; i < max; i++) {
       await callScheduleReconnect({
         statusCode: 428,
         hadEstablishedSession: true,
@@ -157,9 +159,9 @@ describe('WhatsAppClientService auto-reconnect', () => {
       });
     }
 
-    // 5 attempts should have been scheduled; the 6th call should not start a new timer.
+    // max attempts should have been scheduled; the next call should not start a new timer.
     // @ts-expect-error — private field
-    expect(service.reconnectAttempts).toBe(5);
+    expect(service.reconnectAttempts).toBe(max);
     // @ts-expect-error — private field
     expect(service.reconnectTimer).not.toBeNull();
 
@@ -169,7 +171,7 @@ describe('WhatsAppClientService auto-reconnect', () => {
       isRestartRequired: false,
     });
 
-    // 6th call hits the cap → counter resets, no new timer armed.
+    // The call past the cap → counter resets, no new timer armed.
     // @ts-expect-error — private field
     expect(service.reconnectAttempts).toBe(0);
     // @ts-expect-error — private field
@@ -205,6 +207,85 @@ describe('WhatsAppClientService auto-reconnect', () => {
     expect(service.reconnectTimer).not.toBeNull();
     // @ts-expect-error — private field
     expect(service.reconnectAttempts).toBe(1);
+  });
+});
+
+/**
+ * Close-handler routing, driven through the real 'connection.update' listener with a
+ * fake socket. Regression for 2026-12-14: a reconnect attempt with paired creds got
+ * "Connection Failure" (500) before opening, was treated as a rejected QR pairing,
+ * and auto-reconnect stopped for good.
+ */
+describe('WhatsAppClientService close handling', () => {
+  let service: WhatsAppClientService;
+  let emitUpdate: (update: unknown) => Promise<void>;
+
+  beforeEach(() => {
+    service = new WhatsAppClientService();
+    // The DB write isn't under test (and the repo mocks are reset between tests).
+    // @ts-expect-error — private method
+    service.updateConnectionStatus = vi.fn().mockResolvedValue(undefined);
+    let listener: ((update: unknown) => Promise<void>) | undefined;
+    const fakeSock = {
+      ev: {
+        on: (event: string, fn: (update: unknown) => Promise<void>) => {
+          if (event === 'connection.update') listener = fn;
+        },
+      },
+    };
+    // @ts-expect-error — private field, minimal fake socket
+    service.sock = fakeSock as unknown;
+    // @ts-expect-error — private method
+    service.setupEventHandlers();
+    emitUpdate = async (update) => {
+      if (!listener) throw new Error('connection.update listener not registered');
+      await listener(update);
+    };
+  });
+
+  afterEach(() => {
+    // @ts-expect-error — private method
+    service.cancelReconnect();
+  });
+
+  const closeWith = (statusCode: number, message: string) => ({
+    connection: 'close',
+    lastDisconnect: {
+      error: { message, output: { statusCode } },
+    },
+  });
+
+  it('retries a pre-open failure when paired creds exist', async () => {
+    // @ts-expect-error — private field
+    service.hasPairedCreds = true;
+    await emitUpdate(closeWith(500, 'Connection Failure'));
+
+    // @ts-expect-error — private field
+    expect(service.reconnectAttempts).toBe(1);
+    // scheduleReconnect is fire-and-forget; the timer is armed after its status writes.
+    // @ts-expect-error — private field
+    await vi.waitFor(() => expect(service.reconnectTimer).not.toBeNull());
+  });
+
+  it('reports the connection as not open after a close (drives /health)', async () => {
+    // @ts-expect-error — private field
+    service.connectionOpen = true;
+    expect(service.isConnectionOpen()).toBe(true);
+
+    await emitUpdate(closeWith(408, 'Connection was lost'));
+
+    expect(service.isConnectionOpen()).toBe(false);
+  });
+
+  it('does not retry a pre-open failure without paired creds', async () => {
+    // @ts-expect-error — private field
+    service.hasPairedCreds = false;
+    await emitUpdate(closeWith(500, 'Connection Failure'));
+
+    // @ts-expect-error — private field
+    expect(service.reconnectAttempts).toBe(0);
+    // @ts-expect-error — private field
+    expect(service.reconnectTimer).toBeNull();
   });
 });
 

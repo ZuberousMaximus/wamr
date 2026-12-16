@@ -267,6 +267,16 @@ describe('WhatsAppClientService close handling', () => {
     await vi.waitFor(() => expect(service.reconnectTimer).not.toBeNull());
   });
 
+  it('reports the connection as not open after a close (drives /health)', async () => {
+    // @ts-expect-error — private field
+    service.connectionOpen = true;
+    expect(service.isConnectionOpen()).toBe(true);
+
+    await emitUpdate(closeWith(408, 'Connection was lost'));
+
+    expect(service.isConnectionOpen()).toBe(false);
+  });
+
   it('does not retry a pre-open failure without paired creds', async () => {
     // @ts-expect-error — private field
     service.hasPairedCreds = false;

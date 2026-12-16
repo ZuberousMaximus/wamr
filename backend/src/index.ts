@@ -93,10 +93,15 @@ function createApp(): Express {
   // Cookie parser middleware
   app.use(cookieParser());
 
-  // Health check endpoint (no auth required, no rate limit)
+  // Health check endpoint (no auth required, no rate limit). Reports unhealthy (503)
+  // while WhatsApp is not connected: the app is useless without it, and this lets the
+  // Docker healthcheck and external monitors (Uptime Kuma) flag a dropped connection.
+  // Docker needs 3 failed checks in a row, so normal few-second reconnects don't flap.
   app.get('/health', (_req, res) => {
-    res.status(200).json({
-      status: 'ok',
+    const whatsappConnected = whatsappClientService.isConnectionOpen();
+    res.status(whatsappConnected ? 200 : 503).json({
+      status: whatsappConnected ? 'ok' : 'unhealthy',
+      whatsapp: whatsappConnected ? 'connected' : 'disconnected',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
     });

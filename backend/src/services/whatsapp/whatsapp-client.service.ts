@@ -75,6 +75,11 @@ export class WhatsAppClientService {
   // so it must go through the capped retry path rather than dead-ending.
   private hasPairedCreds = false;
 
+  // Whether the WhatsApp stream is open right now. Unlike isReady() (sock.user stays
+  // set after a close until the socket is replaced), this flips on every open/close,
+  // so /health can report a dropped connection.
+  private connectionOpen = false;
+
   // Cached WA Web version. fetchLatestBaileysVersion() scrapes raw.githubusercontent.com
   // on every call — without a cache, every auto-reconnect attempt blocks on GitHub.
   // Re-fetch at most once per hour; fall back to the last known value when offline.
@@ -321,6 +326,7 @@ export class WhatsAppClientService {
       if (connection === 'open') {
         logger.info('WhatsApp client is ready (connection open)');
         this.isInitializing = false;
+        this.connectionOpen = true;
 
         // A successful open means any pending auto-reconnect succeeded.
         // Cancel the timer (if we got here from manual initialize() there was none) and
@@ -380,6 +386,7 @@ export class WhatsAppClientService {
 
       // Handle connection close (disconnected)
       if (connection === 'close') {
+        this.connectionOpen = false;
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
@@ -1114,6 +1121,13 @@ export class WhatsAppClientService {
    */
   getClient(): WASocket | null {
     return this.sock;
+  }
+
+  /**
+   * Whether the WhatsApp connection is open right now (false while reconnecting).
+   */
+  isConnectionOpen(): boolean {
+    return this.connectionOpen;
   }
 
   /**

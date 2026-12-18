@@ -389,8 +389,9 @@ export class WhatsAppClientService {
         this.connectionOpen = false;
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
         // 440 connectionReplaced: another client opened a session with the same
-        // credentials. Reconnecting would kick them out in a loop, so treat it
-        // like a logout (wipe session, require a fresh QR).
+        // credentials. Reconnecting would kick them out in a loop, so stop
+        // auto-reconnecting, but keep the session files: the pairing is still
+        // valid, and Connect resumes it without a new QR scan.
         const shouldReconnect =
           statusCode !== DisconnectReason.loggedOut &&
           statusCode !== DisconnectReason.connectionReplaced;
@@ -436,6 +437,13 @@ export class WhatsAppClientService {
             this.isInitializing = false;
             this.sock = null;
             this.reconnectAttempts = 0;
+
+            if (statusCode === DisconnectReason.connectionReplaced) {
+              logger.warn(
+                'Session taken over by another client (440). Not reconnecting; session files kept so Connect resumes without a new QR.'
+              );
+              return;
+            }
 
             // Clear stale session files so next init generates a fresh QR code
             try {

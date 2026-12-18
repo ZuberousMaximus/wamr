@@ -280,6 +280,30 @@ describe('WhatsAppClientService close handling', () => {
     await vi.waitFor(() => expect(service.reconnectTimer).not.toBeNull());
   });
 
+  it('keeps the session files on connectionReplaced (440): no new QR needed', async () => {
+    const clear = vi.fn().mockResolvedValue(undefined);
+    // @ts-expect-error — private method
+    service.clearSessionFiles = clear;
+    // @ts-expect-error — private field
+    service.hasPairedCreds = true;
+    await emitUpdate(closeWith(DisconnectReason.connectionReplaced, 'Stream Errored (conflict)'));
+
+    expect(clear).not.toHaveBeenCalled();
+    // @ts-expect-error — private field
+    expect(service.reconnectAttempts).toBe(0);
+    // @ts-expect-error — private field
+    expect(service.reconnectTimer).toBeNull();
+  });
+
+  it('still wipes the session files on loggedOut (401)', async () => {
+    const clear = vi.fn().mockResolvedValue(undefined);
+    // @ts-expect-error — private method
+    service.clearSessionFiles = clear;
+    await emitUpdate(closeWith(DisconnectReason.loggedOut, 'Logged out'));
+
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
   it('reports the connection as not open after a close (drives /health)', async () => {
     // @ts-expect-error — private field
     service.connectionOpen = true;

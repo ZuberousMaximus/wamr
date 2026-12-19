@@ -687,10 +687,7 @@ export class ConversationService {
               if (requestableSeasons.length === 0) {
                 return this.resetToIdle(
                   session,
-                  this.buildAlreadyInSystemMessage(
-                    selectedResult,
-                    selectedResult.mediaStatus ?? tvDetails.mediaInfo?.status ?? 5
-                  )
+                  this.buildSeasonsHandledMessage(selectedResult, regularSeasons)
                 );
               }
 
@@ -880,6 +877,37 @@ export class ConversationService {
 
   private formatSeasonList(seasons: number[]): string {
     return seasons.length === 1 ? `Season ${seasons[0]}` : `Seasons ${seasons.join(', ')}`;
+  }
+
+  /**
+   * Message for a series whose every season is already available or requested:
+   * says per season where it stands, so "partially available" never hides
+   * seasons that are still pending or downloading.
+   */
+  private buildSeasonsHandledMessage(
+    selectedResult: NormalizedResult,
+    seasons: { seasonNumber: number; status?: number }[]
+  ): string {
+    const yearStr = selectedResult.year ? ` (${selectedResult.year})` : '';
+    const groups: [number, string][] = [
+      [5, '✅ Available'],
+      [4, '✅ Partly available'],
+      [3, '⚙️ Downloading'],
+      [2, '⏳ Requested, waiting for approval'],
+    ];
+    const lines = groups
+      .map(([status, label]) => {
+        const numbers = seasons
+          .filter((s) => s.status === status)
+          .map((s) => s.seasonNumber)
+          .sort((a, b) => a - b);
+        return numbers.length > 0 ? `${label}: ${this.formatSeasonList(numbers)}` : null;
+      })
+      .filter((line): line is string => line !== null);
+    return (
+      `📺 *${selectedResult.title}${yearStr}*: every season is already available or on its way, ` +
+      `so there is nothing new to request.\n\n${lines.join('\n')}`
+    );
   }
 
   /**

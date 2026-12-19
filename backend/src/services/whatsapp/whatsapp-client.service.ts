@@ -388,7 +388,13 @@ export class WhatsAppClientService {
       if (connection === 'close') {
         this.connectionOpen = false;
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
-        const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+        // 440 connectionReplaced: another client opened a session with the same
+        // credentials. Reconnecting would kick them out in a loop, so stop
+        // auto-reconnecting, but keep the session files: the pairing is still
+        // valid, and Connect resumes it without a new QR scan.
+        const shouldReconnect =
+          statusCode !== DisconnectReason.loggedOut &&
+          statusCode !== DisconnectReason.connectionReplaced;
 
         logger.warn(
           { statusCode, shouldReconnect, error: lastDisconnect?.error?.message },
@@ -431,6 +437,13 @@ export class WhatsAppClientService {
             this.isInitializing = false;
             this.sock = null;
             this.reconnectAttempts = 0;
+
+            if (statusCode === DisconnectReason.connectionReplaced) {
+              logger.warn(
+                'Session taken over by another client (440). Not reconnecting; session files kept so Connect resumes without a new QR.'
+              );
+              return;
+            }
 
             // Clear stale session files so next init generates a fresh QR code
             try {
@@ -839,11 +852,16 @@ export class WhatsAppClientService {
     hadEstablishedSession: boolean,
     isRestartRequired: boolean
   ): Promise<void> {
-    // loggedOut is the user being kicked out of the device by WhatsApp. There is no
-    // recovery path that doesn't require a fresh QR scan, so never auto-reconnect.
-    // (The close handler should also guard this, but we double-check here as a
-    // defense-in-depth — future callers of this method shouldn't need to know.)
-    if (statusCode === DisconnectReason.loggedOut) {
+    // loggedOut is the user being kicked out of the device by WhatsApp, and
+    // connectionReplaced (440) means another client took over the session. Neither
+    // has a recovery path that doesn't require a fresh QR scan, so never
+    // auto-reconnect. (The close handler should also guard this, but we
+    // double-check here as a defense-in-depth — future callers of this method
+    // shouldn't need to know.)
+    if (
+      statusCode === DisconnectReason.loggedOut ||
+      statusCode === DisconnectReason.connectionReplaced
+    ) {
       return;
     }
 

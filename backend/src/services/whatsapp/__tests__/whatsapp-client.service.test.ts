@@ -122,6 +122,19 @@ describe('WhatsAppClientService auto-reconnect', () => {
     expect(service.reconnectTimer).toBeNull();
   });
 
+  it('does NOT schedule a reconnect when status is connectionReplaced (440)', async () => {
+    await callScheduleReconnect({
+      statusCode: DisconnectReason.connectionReplaced,
+      hadEstablishedSession: true,
+      isRestartRequired: false,
+    });
+
+    // @ts-expect-error — private field
+    expect(service.reconnectAttempts).toBe(0);
+    // @ts-expect-error — private field
+    expect(service.reconnectTimer).toBeNull();
+  });
+
   it('schedules a reconnect on transient close (e.g. 428) after a real session', async () => {
     await callScheduleReconnect({
       statusCode: 428, // connectionClosed
@@ -265,6 +278,30 @@ describe('WhatsAppClientService close handling', () => {
     // scheduleReconnect is fire-and-forget; the timer is armed after its status writes.
     // @ts-expect-error — private field
     await vi.waitFor(() => expect(service.reconnectTimer).not.toBeNull());
+  });
+
+  it('keeps the session files on connectionReplaced (440): no new QR needed', async () => {
+    const clear = vi.fn().mockResolvedValue(undefined);
+    // @ts-expect-error — private method
+    service.clearSessionFiles = clear;
+    // @ts-expect-error — private field
+    service.hasPairedCreds = true;
+    await emitUpdate(closeWith(DisconnectReason.connectionReplaced, 'Stream Errored (conflict)'));
+
+    expect(clear).not.toHaveBeenCalled();
+    // @ts-expect-error — private field
+    expect(service.reconnectAttempts).toBe(0);
+    // @ts-expect-error — private field
+    expect(service.reconnectTimer).toBeNull();
+  });
+
+  it('still wipes the session files on loggedOut (401)', async () => {
+    const clear = vi.fn().mockResolvedValue(undefined);
+    // @ts-expect-error — private method
+    service.clearSessionFiles = clear;
+    await emitUpdate(closeWith(DisconnectReason.loggedOut, 'Logged out'));
+
+    expect(clear).toHaveBeenCalledTimes(1);
   });
 
   it('reports the connection as not open after a close (drives /health)', async () => {

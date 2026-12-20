@@ -153,11 +153,41 @@ describe('ConversationService — per-season availability', () => {
 
       // Nothing left to request, so the thread is closed rather than left open
       expect(result.state).toBe('IDLE');
-      expect(result.message).toContain('is partially available');
+      expect(result.message).toContain('nothing new to request');
+      expect(result.message).toContain('✅ Available: Seasons 1, 2');
+      expect(result.message).toContain('⚙️ Downloading: Season 3');
+      expect(result.message).not.toContain('is partially available');
       expect(conversationSessionRepository.update).toHaveBeenCalledWith(
         'session-1',
         expect.objectContaining({ state: 'IDLE', searchResults: null })
       );
+    });
+
+    it.each([
+      [
+        [
+          { seasonNumber: 3, status: 5 },
+          { seasonNumber: 2, status: 3 },
+          { seasonNumber: 1, status: 3 },
+        ],
+        ['✅ Available: Season 3', '⚙️ Downloading: Seasons 1, 2'],
+      ],
+      [
+        [
+          { seasonNumber: 1, status: 4 },
+          { seasonNumber: 2, status: 2 },
+          { seasonNumber: 3, status: 2 },
+        ],
+        ['✅ Partly available: Season 1', '⏳ Requested, waiting for approval: Seasons 2, 3'],
+      ],
+    ])('lists each season once, grouped by status, in season order', async (seasons, expected) => {
+      mockTvDetails(seasons);
+
+      const result = await select(selectionSession());
+
+      expect(result.state).toBe('IDLE');
+      const lines = result.message.split('\n').filter((l: string) => l.includes(': Season'));
+      expect(lines).toEqual(expected);
     });
 
     it('falls back to the show-level block when season details cannot be fetched', async () => {

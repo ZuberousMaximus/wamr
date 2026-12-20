@@ -144,10 +144,9 @@ describe('EncryptionService', () => {
     it('should throw error for tampered data', () => {
       const plaintext = 'test-api-key-123';
       const encrypted = encryptionService.encrypt(plaintext);
-      // Flip the last hex character to a different one (always '0' was a no-op
-      // 1 time in 16, when the ciphertext already ended in '0').
-      const last = encrypted.slice(-1);
-      const tampered = encrypted.slice(0, -1) + (last === '0' ? '1' : '0');
+      // Change the last character to a different hex digit (replacing it with a fixed
+      // digit left the data unchanged whenever it already was that digit: 1 run in 16)
+      const tampered = encrypted.replace(/.$/, (c) => (c === '0' ? '1' : '0'));
 
       expect(() => encryptionService.decrypt(tampered)).toThrow('Failed to decrypt data');
     });

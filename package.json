@@ -52,6 +52,6 @@
     ]
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc13"
+    "@whiskeysockets/baileys": "7.2.4"
   }
 }

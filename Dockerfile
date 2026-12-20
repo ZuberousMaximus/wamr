@@ -15,7 +15,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy package files first for better layer caching
 COPY package.json package-lock.json* turbo.json ./
-COPY patches ./patches
 COPY backend/package.json ./backend/
 COPY frontend/package.json ./frontend/
 
@@ -56,15 +55,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json ./
-COPY patches ./patches
 COPY backend/package.json ./backend/
 COPY frontend/package.json ./frontend/
 
 # Scripts are skipped because the root postinstall needs patch-package, a devDependency;
-# native modules are rebuilt and the Baileys patch applied explicitly instead
+# native modules are rebuilt explicitly instead
 RUN npm ci --omit=dev --workspace=wamr-backend --include-workspace-root --ignore-scripts --legacy-peer-deps \
   && npm rebuild better-sqlite3 bcrypt \
-  && npx --yes patch-package@8.0.1 \
   && mkdir -p backend/node_modules \
   && rm -rf ~/.npm
 
